@@ -129,7 +129,8 @@
         "Icon": "imgs/dial-icon",
         "TriggerDescription": {
           "Rotate": "Volume / Track",
-          "Push": "Mute / Play-Pause"
+          "Push": "Mute / Play-Pause",
+          "Touch": "Mute / Play-Pause"
         }
       },
       "States": [{ "Image": "imgs/dial-icon" }],

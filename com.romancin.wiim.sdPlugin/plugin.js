@@ -204,6 +204,7 @@ const handleStreamDeckEvent = ({ event, action, context, payload }) => {
       handleDialRotate(context, payload);
       break;
     case "dialDown":
+    case "touchTap": // tapping the touch strip (e.g. the album art) = pressing the dial
       handleDialDown(context);
       break;
     case "willAppear":
