@@ -423,9 +423,43 @@ const KEY_MAPPING_SOAP_BODY = `<?xml version="1.0" encoding="utf-8"?>
   </s:Body>
 </s:Envelope>`;
 
+// Firmwares differ in how preset entries are shaped: the documented API
+// returns numeric "number"/"name"/"source", but some firmwares list routines
+// without a slot number, return the number as a string, or use alternative
+// field names. Coerce everything we understand and drop entries that cannot
+// be mapped to a preset slot (1-12), so the count the inspector shows always
+// matches the slots the user can actually click.
+const normalizePresets = (rawList) => {
+  const out = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== "object") continue;
+    const number = parseInt(entry.number ?? entry.preset_number ?? entry.presetNumber ?? entry.index ?? entry.key, 10);
+    if (!Number.isInteger(number) || number < 1 || number > 12) continue;
+    const name = entry.name ?? entry.preset_name ?? entry.title;
+    const source = entry.source ?? entry.vendor ?? "";
+    out.push({ number, name: name ? String(name) : `Preset ${number}`, source: String(source) });
+  }
+  return out;
+};
+
+// Last resort for firmwares that list presets without any usable slot number:
+// assume the list order matches the slot order (1..N) so the user can at
+// least trigger them by number.
+const synthesizePresets = (rawList) =>
+  rawList
+    .map((entry, idx) => {
+      const name = typeof entry === "string"
+        ? entry
+        : String(entry?.name ?? entry?.preset_name ?? entry?.title ?? "");
+      return { number: idx + 1, name: name || `Preset ${idx + 1}`, source: "" };
+    })
+    .filter(p => p.number <= 12);
+
 // Newer firmware stores presets made in the WiiM Home app as routines, which
-// getPresetInfo does not list. The key mapping shows which slots are filled
-// (names are not available), and MCUKeyShortClick:N triggers slot N.
+// getPresetInfo does not list. The key mapping shows which slots are filled,
+// and MCUKeyShortClick:N triggers slot N. Older firmwares expose <Name>/
+// <Source> per filled key, newer ones a <RoutineId>; accept either so the
+// fallback works across firmwares.
 const fetchKeyMappingPresets = async () => {
   if (!state.wiimIP) return [];
   try {
@@ -443,11 +477,15 @@ const fetchKeyMappingPresets = async () => {
     clearTimeout(timer);
     const xml = (await res.text()).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"');
     const found = [];
-    for (const m of xml.matchAll(/<Key(\d+)>\s*<RoutineId>([^<]+)<\/RoutineId>/g)) {
+    for (const m of xml.matchAll(/<Key(\d+)>([\s\S]*?)<\/Key\1>/g)) {
       const number = parseInt(m[1], 10);
-      if (number >= 1 && number <= 12 && m[2].trim() !== "Empty") {
-        found.push({ number, name: `Preset ${number}`, source: "" });
-      }
+      if (number < 1 || number > 12) continue;
+      const body = m[2];
+      const routineId = body.match(/<RoutineId>([^<]*)<\/RoutineId>/)?.[1]?.trim() ?? "";
+      const name = body.match(/<Name>([^<]*)<\/Name>/)?.[1]?.trim() ?? "";
+      const source = body.match(/<Source>([^<]*)<\/Source>/)?.[1]?.trim() ?? "";
+      const filled = (routineId !== "" && routineId !== "Empty") || name !== "";
+      if (filled) found.push({ number, name: name || `Preset ${number}`, source });
     }
     return found;
   } catch (e) {
@@ -459,14 +497,19 @@ const fetchKeyMappingPresets = async () => {
 const fetchPresets = async () => {
   const raw = await wiimCmd("getPresetInfo");
   log("getPresetInfo raw:", raw);
-  let list = [];
+  let rawList = [];
   try {
     const data = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(data?.preset_list)) list = data.preset_list;
-    else if (Array.isArray(data)) list = data;
-  } catch (e) { log("getPresetInfo parse error:", e.message, "raw:", raw.slice(0, 200)); }
+    if (Array.isArray(data?.preset_list)) rawList = data.preset_list;
+    else if (Array.isArray(data)) rawList = data;
+  } catch (e) { log("getPresetInfo parse error:", e.message, "raw:", raw ? raw.slice(0, 200) : raw); }
 
+  let list = normalizePresets(rawList);
+  // The raw list being non-empty is not enough: entries without a usable slot
+  // number make every inspector slot unclickable while the count still claims
+  // presets were found. Fall back to the key mapping in that case too.
   if (list.length === 0) list = await fetchKeyMappingPresets();
+  if (list.length === 0 && rawList.length > 0) list = synthesizePresets(rawList);
   state.presets = list;
   for (const ctx of state.contexts.preset) updatePresetButton(ctx);
 };
