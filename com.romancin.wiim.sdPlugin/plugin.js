@@ -445,16 +445,21 @@ const normalizePresets = (rawList) => {
 
 // Last resort for firmwares that list presets without any usable slot number:
 // assume the list order matches the slot order (1..N) so the user can at
-// least trigger them by number.
+// least trigger them by number. Entries that declare a slot number beyond
+// 1-12 are known to live outside the plugin's range (newer firmwares
+// support up to 20 presets) and are skipped rather than mislabelled as a
+// lower slot.
 const synthesizePresets = (rawList) =>
   rawList
     .map((entry, idx) => {
+      const declared = parseInt(entry?.number ?? entry?.preset_number ?? entry?.presetNumber ?? entry?.index ?? entry?.key, 10);
+      if (Number.isInteger(declared) && declared > 12) return null;
       const name = typeof entry === "string"
         ? entry
         : String(entry?.name ?? entry?.preset_name ?? entry?.title ?? "");
       return { number: idx + 1, name: name || `Preset ${idx + 1}`, source: "" };
     })
-    .filter(p => p.number <= 12);
+    .filter(p => p && p.number <= 12);
 
 // Newer firmware stores presets made in the WiiM Home app as routines, which
 // getPresetInfo does not list. The key mapping shows which slots are filled,
