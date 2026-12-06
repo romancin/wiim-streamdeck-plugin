@@ -219,7 +219,8 @@ const loadSettings = (settings) => {
   if (settings.wiimIP) document.getElementById("wiimIP").value = settings.wiimIP;
   if (settings.presetName) document.getElementById("presetName").value = settings.presetName;
   if (settings.presetNumber) {
-    selectedPreset = settings.presetNumber;
+    // Number() guards against a presetNumber that round-tripped as a string
+    selectedPreset = Number(settings.presetNumber);
     renderList();
   }
 };
@@ -245,9 +246,10 @@ const renderList = () => {
   const container = document.getElementById("preset-list");
   container.innerHTML = "";
 
-  // Show slots 1-12; fill in names from fetched presets
+  // Show slots 1-12; fill in names from fetched presets. Number() guards
+  // against firmwares/plugins that deliver the slot number as a string.
   for (let n = 1; n <= 12; n++) {
-    const preset = presets.find(p => p.number === n);
+    const preset = presets.find(p => Number(p.number) === n);
     const div = document.createElement("div");
     div.className = "preset-item" + (selectedPreset === n ? " selected" : "") + (!preset ? " empty" : "");
 
