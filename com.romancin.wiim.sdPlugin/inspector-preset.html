@@ -219,7 +219,8 @@ const loadSettings = (settings) => {
   if (settings.wiimIP) document.getElementById("wiimIP").value = settings.wiimIP;
   if (settings.presetName) document.getElementById("presetName").value = settings.presetName;
   if (settings.presetNumber) {
-    selectedPreset = settings.presetNumber;
+    // Number() guards against a presetNumber that round-tripped as a string
+    selectedPreset = Number(settings.presetNumber);
     renderList();
   }
 };
