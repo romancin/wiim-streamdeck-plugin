@@ -88,6 +88,7 @@ const getOutputIcon = (outputId) => {
 
 const state = {
   wiimIP: null,
+  globalSettings: {},
   volume: 50,
   isMuted: false,
   isPlaying: false,
@@ -235,7 +236,7 @@ const registerContext = (action, context, settings) => {
     state.cycleSettings[context] = settings.enabledSources;
   }
   if (key === "preset" && settings?.presetNumber) {
-    state.presetSettings[context] = settings.presetNumber;
+    state.presetSettings[context] = Number(settings.presetNumber);
     state.presetNames[context] = settings.presetName || "";
   }
   if (key === "outputcycle" && settings?.enabledOutputs) {
@@ -278,7 +279,7 @@ const applyButtonSettings = (action, context, settings) => {
     updateInputCycleButton(context);
   }
   if (ACTION_KEY[action] === "preset" && settings.presetNumber) {
-    state.presetSettings[context] = settings.presetNumber;
+    state.presetSettings[context] = Number(settings.presetNumber);
     state.presetNames[context] = settings.presetName || "";
     updatePresetButton(context);
   }
@@ -323,7 +324,7 @@ const handleKeyDown = async (action, context, payload) => {
     case "inputcycle":  await wiim_cycleInput(context); break;
     case "outputcycle": await wiim_cycleOutput(context); break;
     case "preset": {
-      const num = state.presetSettings[context] ?? payload?.settings?.presetNumber;
+      const num = Number(state.presetSettings[context] ?? payload?.settings?.presetNumber);
       if (num) await wiimCmd(`MCUKeyShortClick:${num}`);
       break;
     }
@@ -333,12 +334,14 @@ const handleKeyDown = async (action, context, payload) => {
 
 // ─── LinkPlay API ────────────────────────────────────────────────────────────
 
-const wiimCmd = async (command) => {
+const wiimCmd = async (command, ipOverride) => {
+  const ip = ipOverride || state.wiimIP;
+  if (!ip) return null;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
     const res = await fetch(
-      `https://${state.wiimIP}/httpapi.asp?command=${command}`,
+      `https://${ip}/httpapi.asp?command=${command}`,
       { signal: controller.signal }
     );
     clearTimeout(timer);
@@ -466,12 +469,13 @@ const synthesizePresets = (rawList) =>
 // and MCUKeyShortClick:N triggers slot N. Older firmwares expose <Name>/
 // <Source> per filled key, newer ones a <RoutineId>; accept either so the
 // fallback works across firmwares.
-const fetchKeyMappingPresets = async () => {
-  if (!state.wiimIP) return [];
+const fetchKeyMappingPresets = async (ipOverride) => {
+  const ip = ipOverride || state.wiimIP;
+  if (!ip) return [];
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`http://${state.wiimIP}:49152/upnp/control/PlayQueue1`, {
+    const res = await fetch(`http://${ip}:49152/upnp/control/PlayQueue1`, {
       method: "POST",
       headers: {
         "Content-Type": "text/xml; charset=utf-8",
@@ -500,8 +504,8 @@ const fetchKeyMappingPresets = async () => {
   }
 };
 
-const fetchPresets = async () => {
-  const raw = await wiimCmd("getPresetInfo");
+const fetchPresets = async (ipOverride) => {
+  const raw = await wiimCmd("getPresetInfo", ipOverride);
   log("getPresetInfo raw:", raw);
   let rawList = [];
   try {
@@ -514,19 +518,19 @@ const fetchPresets = async () => {
   // The raw list being non-empty is not enough: entries without a usable slot
   // number make every inspector slot unclickable while the count still claims
   // presets were found. Fall back to the key mapping in that case too.
-  if (list.length === 0) list = await fetchKeyMappingPresets();
+  if (list.length === 0) list = await fetchKeyMappingPresets(ipOverride);
   if (list.length === 0 && rawList.length > 0) list = synthesizePresets(rawList);
   state.presets = list;
   for (const ctx of state.contexts.preset) updatePresetButton(ctx);
 };
 
 const updatePresetButton = (context) => {
-  const num = state.presetSettings[context];
+  const num = Number(state.presetSettings[context]);
   if (!num) {
     sendToStreamDeck({ event: "setTitle", context, payload: { title: t("noPreset"), target: 0 } });
     return;
   }
-  const preset = state.presets.find(p => p.number === num);
+  const preset = state.presets.find(p => Number(p.number) === num);
   const label = state.presetNames[context] || (preset ? preset.name : `Preset ${num}`);
   const source = preset?.source ?? "";
   const title = source ? `${source}\n${label}` : label;
@@ -864,11 +868,7 @@ const handleInspectorMessage = (action, context, payload) => {
 
   if (payload.event === "saveSettings") {
     const { wiimIP, volumeStep, enabledSources } = payload;
-    sendToStreamDeck({
-      event: "setGlobalSettings",
-      context: SD_PLUGIN_UUID,
-      payload: { wiimIP, volumeStep },
-    });
+    saveGlobalSettings({ wiimIP, volumeStep });
     sendToStreamDeck({ event: "setSettings", context, payload: { wiimIP, volumeStep, enabledSources } });
     state.wiimIP = wiimIP;
     if (Array.isArray(enabledSources)) state.cycleSettings[context] = enabledSources;
@@ -888,6 +888,7 @@ const handleInspectorMessage = (action, context, payload) => {
       event: "sourceCatalog",
       sources: getSupportedSources().map(s => ({ id: s.id, label: s.label })),
       currentSourceId: state.currentSourceId,
+      wiimIP: state.wiimIP || "",
     });
     if (!state.deviceProject && state.wiimIP) fetchDeviceInfo().then(respond);
     else respond();
@@ -895,11 +896,13 @@ const handleInspectorMessage = (action, context, payload) => {
 
   // Preset inspector requests available presets
   if (payload.event === "getPresets") {
-    fetchPresets().then(() => {
+    const ipOverride = payload.wiimIP?.trim() || undefined;
+    fetchPresets(ipOverride).then(() => {
       sendToPropertyInspector(action, context, {
         event: "presetCatalog",
         presets: state.presets,
         count: state.presets.length,
+        wiimIP: state.wiimIP || "",
       });
     });
   }
@@ -911,6 +914,7 @@ const handleInspectorMessage = (action, context, payload) => {
         event: "outputCatalog",
         outputs: ALL_OUTPUTS.map(o => ({ id: o.id, label: o.label })),
         currentOutputId: state.currentOutputId,
+        wiimIP: state.wiimIP || "",
       });
     });
   }
@@ -918,11 +922,7 @@ const handleInspectorMessage = (action, context, payload) => {
   // Output inspector saves settings
   if (payload.event === "saveOutputSettings") {
     const { wiimIP, enabledOutputs } = payload;
-    sendToStreamDeck({
-      event: "setGlobalSettings",
-      context: SD_PLUGIN_UUID,
-      payload: { wiimIP },
-    });
+    saveGlobalSettings({ wiimIP });
     sendToStreamDeck({ event: "setSettings", context, payload: { wiimIP, enabledOutputs } });
     state.wiimIP = wiimIP;
     if (Array.isArray(enabledOutputs)) state.outputCycleSettings[context] = enabledOutputs;
@@ -933,11 +933,7 @@ const handleInspectorMessage = (action, context, payload) => {
   if (payload.event === "saveDialSettings") {
     const { wiimIP, rotateMode, volumeStep, scrollText } = payload;
     const mode = rotateMode || "volume";
-    sendToStreamDeck({
-      event: "setGlobalSettings",
-      context: SD_PLUGIN_UUID,
-      payload: { wiimIP, volumeStep },
-    });
+    saveGlobalSettings({ wiimIP, volumeStep });
     sendToStreamDeck({
       event: "setSettings",
       context,
@@ -958,17 +954,19 @@ const handleInspectorMessage = (action, context, payload) => {
 
   // Preset inspector saves settings
   if (payload.event === "savePresetSettings") {
-    const { wiimIP, presetNumber, presetName } = payload;
-    sendToStreamDeck({
-      event: "setGlobalSettings",
-      context: SD_PLUGIN_UUID,
-      payload: { wiimIP },
-    });
-    sendToStreamDeck({ event: "setSettings", context, payload: { wiimIP, presetNumber, presetName } });
+    const wiimIP = (payload.wiimIP || state.wiimIP || "").trim();
+    const presetNumber = payload.presetNumber ? Number(payload.presetNumber) : null;
+    const presetName = payload.presetName || "";
+    if (!wiimIP) return;
+    saveGlobalSettings({ wiimIP });
+    const nextSettings = { wiimIP, presetName };
+    const effectiveNumber = presetNumber || state.presetSettings[context];
+    if (effectiveNumber) nextSettings.presetNumber = Number(effectiveNumber);
+    sendToStreamDeck({ event: "setSettings", context, payload: nextSettings });
     state.wiimIP = wiimIP;
-    if (presetNumber) {
-      state.presetSettings[context] = presetNumber;
-      state.presetNames[context] = presetName || "";
+    if (nextSettings.presetNumber) {
+      state.presetSettings[context] = nextSettings.presetNumber;
+      state.presetNames[context] = presetName;
       updatePresetButton(context);
     }
     startPolling();
@@ -989,8 +987,22 @@ const testWiimConnection = async (action, context, ip) => {
   }
 };
 
+const saveGlobalSettings = (patch) => {
+  const next = { ...state.globalSettings };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined && v !== null && v !== "") next[k] = v;
+  }
+  state.globalSettings = next;
+  sendToStreamDeck({
+    event: "setGlobalSettings",
+    context: SD_PLUGIN_UUID,
+    payload: next,
+  });
+};
+
 const applyGlobalSettings = (settings) => {
   if (!settings) return;
+  state.globalSettings = { ...state.globalSettings, ...settings };
   if (settings.wiimIP) { state.wiimIP = settings.wiimIP; startPolling(); }
 };
 
