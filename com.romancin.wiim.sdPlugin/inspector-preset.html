@@ -181,6 +181,7 @@ let actionUUID = "";
 let actionAction = "";
 let selectedPreset = null;
 let presets = [];
+let knownWiimIP = "";
 
 // ─── Stream Deck connection ──────────────────────────────────────────────────
 let sdWS;
@@ -194,11 +195,13 @@ function connectElgatoStreamDeckSocket(port, uuid, registerEvent, info, actionIn
   sdWS.onopen = () => {
     sdWS.send(JSON.stringify({ event: registerEvent, uuid }));
     sdWS.send(JSON.stringify({ event: "getSettings", context: uuid }));
+    sdWS.send(JSON.stringify({ event: "getGlobalSettings", context: uuid }));
     sendToPlugin({ event: "getPresets" });
   };
   sdWS.onmessage = (evt) => {
     const data = JSON.parse(evt.data);
     if (data.event === "didReceiveSettings")       loadSettings(data.payload?.settings ?? {});
+    if (data.event === "didReceiveGlobalSettings") applyFallbackIP(data.payload?.settings?.wiimIP);
     if (data.event === "sendToPropertyInspector")  handlePluginMsg(data.payload);
   };
 }
@@ -215,8 +218,19 @@ const sendToPlugin = (payload) => {
 };
 
 // ─── Load settings ───────────────────────────────────────────────────────────
+const applyFallbackIP = (ip) => {
+  const trimmed = (ip || "").trim();
+  if (!trimmed) return;
+  knownWiimIP = trimmed;
+  const input = document.getElementById("wiimIP");
+  if (!input.value.trim()) input.value = trimmed;
+};
+
 const loadSettings = (settings) => {
-  if (settings.wiimIP) document.getElementById("wiimIP").value = settings.wiimIP;
+  if (settings.wiimIP) {
+    document.getElementById("wiimIP").value = settings.wiimIP;
+    knownWiimIP = settings.wiimIP;
+  }
   if (settings.presetName) document.getElementById("presetName").value = settings.presetName;
   if (settings.presetNumber) {
     // Number() guards against a presetNumber that round-tripped as a string
@@ -227,6 +241,7 @@ const loadSettings = (settings) => {
 
 const handlePluginMsg = (payload) => {
   if (payload?.event === "presetCatalog") {
+    if (payload.wiimIP) applyFallbackIP(payload.wiimIP);
     presets = payload.presets ?? [];
     renderList();
     const count = payload.count ?? presets.length;
@@ -246,15 +261,23 @@ const renderList = () => {
   const container = document.getElementById("preset-list");
   container.innerHTML = "";
 
-  // Show slots 1-12; fill in names from fetched presets. Number() guards
-  // against firmwares/plugins that deliver the slot number as a string.
-  for (let n = 1; n <= 12; n++) {
-    const preset = presets.find(p => Number(p.number) === n);
-    const div = document.createElement("div");
-    div.className = "preset-item" + (selectedPreset === n ? " selected" : "") + (!preset ? " empty" : "");
+  const items = presets
+    .map(p => ({ ...p, number: Number(p.number) }))
+    .filter(p => Number.isInteger(p.number) && p.number >= 1 && p.number <= 12);
 
-    const name = preset ? preset.name : s("emptySlot");
-    const source = preset?.source ?? "";
+  if (selectedPreset && !items.some(p => p.number === selectedPreset)) {
+    const savedName = document.getElementById("presetName").value.trim();
+    items.push({ number: selectedPreset, name: savedName || `Preset ${selectedPreset}`, source: "" });
+  }
+  items.sort((a, b) => a.number - b.number);
+
+  for (const preset of items) {
+    const n = preset.number;
+    const div = document.createElement("div");
+    div.className = "preset-item" + (selectedPreset === n ? " selected" : "");
+
+    const name = preset.name || `Preset ${n}`;
+    const source = preset.source ?? "";
 
     div.innerHTML = `
       <span class="preset-num">${n}</span>
@@ -265,26 +288,50 @@ const renderList = () => {
       <span class="preset-check">${selectedPreset === n ? "\u2713" : ""}</span>
     `;
 
-    if (preset) {
-      div.addEventListener("click", () => {
-        selectedPreset = n;
-        renderList();
-      });
-    }
+    div.addEventListener("click", () => {
+      selectedPreset = n;
+      renderList();
+      savePreset({ auto: true });
+    });
 
     container.appendChild(div);
   }
 };
 
 // ─── Save ────────────────────────────────────────────────────────────────────
-document.getElementById("btnSave").addEventListener("click", () => {
-  const wiimIP = document.getElementById("wiimIP").value.trim();
-  if (!wiimIP) { showStatus("saveStatus", s("enterIPToSave"), "err"); return; }
-  if (!selectedPreset) { showStatus("saveStatus", s("selectPreset"), "err"); return; }
+const savePreset = ({ auto = false } = {}) => {
+  const inputEl = document.getElementById("wiimIP");
+  const wiimIP = inputEl.value.trim() || knownWiimIP;
+  if (!wiimIP) {
+    showStatus(auto ? "connStatus" : "saveStatus", s("enterIPToSave"), "err");
+    return false;
+  }
+  if (!selectedPreset) {
+    if (!auto) {
+      showStatus("saveStatus", s("selectPreset"), "err");
+      if (presets.length === 0) sendToPlugin({ event: "getPresets", wiimIP });
+    }
+    return false;
+  }
+
+  if (!inputEl.value.trim()) inputEl.value = wiimIP;
+  knownWiimIP = wiimIP;
 
   const presetName = document.getElementById("presetName").value.trim();
   sendToPlugin({ event: "savePresetSettings", wiimIP, presetNumber: selectedPreset, presetName });
   showStatus("saveStatus", s("saved"), "ok");
+  if (auto) showStatus("connStatus", s("saved"), "ok");
+  return true;
+};
+
+document.getElementById("btnSave").addEventListener("click", () => {
+  savePreset({ auto: false });
+});
+
+document.getElementById("presetName").addEventListener("change", () => {
+  if (selectedPreset && (document.getElementById("wiimIP").value.trim() || knownWiimIP)) {
+    savePreset({ auto: true });
+  }
 });
 
 document.getElementById("btnTest").addEventListener("click", () => {
@@ -295,20 +342,25 @@ document.getElementById("btnTest").addEventListener("click", () => {
 });
 
 document.getElementById("btnRefresh").addEventListener("click", () => {
+  const wiimIP = document.getElementById("wiimIP").value.trim();
   showStatus("connStatus", s("refreshing"), "");
-  sendToPlugin({ event: "getPresets" });
+  sendToPlugin(wiimIP ? { event: "getPresets", wiimIP } : { event: "getPresets" });
 });
 
 // ─── Utility ─────────────────────────────────────────────────────────────────
+const statusTimers = {};
 const showStatus = (elId, msg, type) => {
   const el = document.getElementById(elId);
+  clearTimeout(statusTimers[elId]);
   el.textContent = msg;
   el.className = "status " + (type ?? "");
-  if (type === "ok") setTimeout(() => { el.textContent = ""; el.className = "status"; }, 3000);
+  if (type === "ok") {
+    statusTimers[elId] = setTimeout(() => { el.textContent = ""; el.className = "status"; }, 3000);
+  }
 };
 
 const escapeHtml = (str) =>
-  str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 renderList();
 </script>

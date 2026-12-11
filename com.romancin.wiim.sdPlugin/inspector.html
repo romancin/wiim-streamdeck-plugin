@@ -185,11 +185,15 @@
     sdWS.onopen = () => {
       sdWS.send(JSON.stringify({ event: registerEvent, uuid }));
       sdWS.send(JSON.stringify({ event: "getSettings", context: uuid }));
+      sdWS.send(JSON.stringify({ event: "getGlobalSettings", context: uuid }));
     };
     sdWS.onmessage = (evt) => {
       const data = JSON.parse(evt.data);
       if (data.event === "didReceiveSettings") {
         loadSettings(data.payload?.settings ?? {});
+      }
+      if (data.event === "didReceiveGlobalSettings") {
+        loadGlobalSettings(data.payload?.settings ?? {});
       }
       if (data.event === "sendToPropertyInspector") {
         handlePluginMessage(data.payload);
@@ -209,6 +213,12 @@
   };
 
   // ─── UI ───────────────────────────────────────────────────────────────────
+  const loadGlobalSettings = (settings) => {
+    if (settings.wiimIP && !document.getElementById("wiimIP").value.trim()) {
+      document.getElementById("wiimIP").value = settings.wiimIP;
+    }
+  };
+
   const loadSettings = (settings) => {
     if (settings.wiimIP) document.getElementById("wiimIP").value = settings.wiimIP;
     if (settings.volumeStep) document.getElementById("volumeStep").value = settings.volumeStep;
