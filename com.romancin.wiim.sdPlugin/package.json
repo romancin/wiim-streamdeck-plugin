@@ -1,6 +1,6 @@
 {
   "name": "com.wiim.streamdeck",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "private": true,
   "dependencies": {
     "ws": "^8.18.0"
